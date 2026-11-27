@@ -14,8 +14,8 @@ Covers all 4 required black-box testing methods and their exact slide convention
    - Two-variable <x1, x2> BVA (4n+1 / 6n+1) on ROI coordinates + Floor Ratio + Lock + 2h Timer
 3. Decision Table Testing (判定表法, Black_box.pdf P.35-P.55):
    - 4 Elements: Condition Stub, Condition Entry, Action Stub, Action Entry
-   - 5 Steps: 2^n initial rules (16 columns) -> Simplify using Don't-Care '—' (8 rules)
-   - Remove Impossible combinations (e.g. RBAC Decision Table)
+   - Complete 2^n enumeration without simplification:
+     BB-DT-01 colors: 2^4 = 16 rules, BB-DT-02 RBAC: 2^3 = 8 rules
 4. Cause-Effect Graph (因果图法, Black_box.pdf P.56-P.66):
    - Binary 0/1 causes c1..c4, intermediate nodes m1..m2, effects e1..e5
    - Operators (Identity, ~, v, ^) + Constraints (R: Require, M: Mask)
@@ -335,41 +335,39 @@ def test_bb_bva04_malicious_occupancy_timer_boundaries(api_ctx):
 
 # ===========================================================================
 # 3. Decision Table Testing (判定表法 — Black_box.pdf P.35-P.55)
-#    Step 1..4: Initial 2^4 = 16 rules for (C1:is_empty, C2:has_power, C3:is_reported, C4:is_malicious)
-#    Step 5: Simplified Decision Table merging Don't-Care ('—') entries -> 8 rules
+#    Complete 2^n enumeration, NO simplification and NO Don't-Care '—':
+#    BB-DT-01: C1:is_empty x C2:has_power x C3:is_reported x C4:is_malicious
+#              -> 2^4 = 16 rules R1 ~ R16, every rule executed.
+#    BB-DT-02: C1:valid_token x C2:role_admin x C3:admin_route
+#              -> 2^3 = 8 rules R1 ~ R8, every rule executed.
 # ===========================================================================
 @pytest.mark.parametrize(
     "rule_id,c1_empty,c2_power,c3_rep,c4_mal,exp_seat,exp_admin",
     [
-        # Simplified Rule S1: C1=T, C2=F, C3=F, C4=F -> (Green, Green)
-        ("S1", True,  False, False, False, "#60D937", "#60D937"),
-        # Simplified Rule S2: C1=T, C2=T, C3=F, C4=F -> (Blue, Blue)
-        ("S2", True,  True,  False, False, "#00A1FF", "#00A1FF"),
-        # Simplified Rule S3: C1=F, C2=—(don't-care), C3=F, C4=F -> (Gray, Gray) [merges 2 rules]
-        ("S3a", False, False, False, False, "#929292", "#929292"),
-        ("S3b", False, True,  False, False, "#929292", "#929292"),
-        # Simplified Rule S4: C1=—, C2=—, C3=T, C4=F -> (Yellow, Yellow) [merges 4 rules]
-        ("S4a", True,  False, True,  False, "#FEAE03", "#FEAE03"),
-        ("S4b", False, True,  True,  False, "#FEAE03", "#FEAE03"),
-        # Simplified Rule S5: C1=T, C2=F, C3=F, C4=T -> (Green, Gray)
-        ("S5", True,  False, False, True,  "#60D937", "#929292"),
-        # Simplified Rule S6: C1=T, C2=T, C3=F, C4=T -> (Blue, Gray)
-        ("S6", True,  True,  False, True,  "#00A1FF", "#929292"),
-        # Simplified Rule S7: C1=T, C2=—, C3=T, C4=T -> (Yellow, Gray) [merges 2 rules]
-        ("S7a", True,  False, True,  True,  "#FEAE03", "#929292"),
-        ("S7b", True,  True,  True,  True,  "#FEAE03", "#929292"),
-        # Simplified Rule S8: C1=F, C2=F, C3=F/T, C4=T -> admin Green
-        ("S8a", False, False, False, True,  "#929292", "#60D937"),
-        ("S8b", False, False, True,  True,  "#FEAE03", "#60D937"),
-        # Simplified Rule S9: C1=F, C2=T, C3=F/T, C4=T -> admin Blue
-        ("S9a", False, True,  False, True,  "#929292", "#00A1FF"),
-        ("S9b", False, True,  True,  True,  "#FEAE03", "#00A1FF"),
+        # ---------------- Rules 1 ~ 8 : C1 = F (seat not empty) ----------------
+        ("R1",  False, False, False, False, "#929292", "#929292"),
+        ("R2",  False, False, False, True,  "#929292", "#60D937"),
+        ("R3",  False, True,  False, False, "#929292", "#929292"),
+        ("R4",  False, True,  False, True,  "#929292", "#00A1FF"),
+        ("R5",  False, False, True,  False, "#FEAE03", "#FEAE03"),
+        ("R6",  False, False, True,  True,  "#FEAE03", "#60D937"),
+        ("R7",  False, True,  True,  False, "#FEAE03", "#FEAE03"),
+        ("R8",  False, True,  True,  True,  "#FEAE03", "#00A1FF"),
+        # ---------------- Rules 9 ~ 16 : C1 = T (seat empty) -------------------
+        ("R9",  True,  False, False, False, "#60D937", "#60D937"),
+        ("R10", True,  False, False, True,  "#60D937", "#929292"),
+        ("R11", True,  True,  False, False, "#00A1FF", "#00A1FF"),
+        ("R12", True,  True,  False, True,  "#00A1FF", "#929292"),
+        ("R13", True,  False, True,  False, "#FEAE03", "#FEAE03"),
+        ("R14", True,  False, True,  True,  "#FEAE03", "#929292"),
+        ("R15", True,  True,  True,  False, "#FEAE03", "#FEAE03"),
+        ("R16", True,  True,  True,  True,  "#FEAE03", "#929292"),
     ],
 )
-def test_bb_dt01_simplified_and_initial_color_decision_table(
+def test_bb_dt01_full_16_rule_color_decision_table(
     api_ctx, rule_id, c1_empty, c2_power, c3_rep, c4_mal, exp_seat, exp_admin
 ):
-    """BB-DT-01: Decision Table rules (covering initial 16 combinations & simplified '—' rules)."""
+    """BB-DT-01: complete 2^4 = 16 rule decision table for seat/admin colors."""
     client, SessionLocal, _, _ = api_ctx
     db = SessionLocal()
     seat = db.query(Seat).filter_by(seat_id="F1-01").one()
@@ -385,32 +383,41 @@ def test_bb_dt01_simplified_and_initial_color_decision_table(
     assert body["admin_color"] == exp_admin, rule_id
 
 
-def test_bb_dt02_rbac_decision_table_with_impossible_elimination(api_ctx):
+def test_bb_dt02_full_8_rule_rbac_decision_table(api_ctx):
     """
-    BB-DT-02: RBAC Decision Table (Black_box.pdf P.49-P.51: remove Impossible combinations
-    such as C1:ValidToken=F & C2:RoleAdmin=T). Tests all feasible rules.
+    BB-DT-02: complete 2^3 = 8 rule decision table for RBAC.
+    C1: token valid, C2: token claims admin role, C3: request hits /admin/*.
+    No rule is removed: even (C1=F, C2=T) is a real input — a token signed with a
+    wrong key but carrying a role=admin claim must still be rejected with 401.
     """
+    from jose import jwt
+
     client, _, _, _ = api_ctx
     stu_tok = _login(client, "stu_p6")
     adm_tok = _login(client, "adm_p6")
+    # C1 = F, C2 = T: forged signature, but the payload claims role=admin
+    forged_admin = jwt.encode({"sub": "admin", "uid": 1, "role": "admin"}, "wrong-secret", algorithm="HS256")
 
-    feasible_rules = [
-        # Rule 1: C1(ValidJWT)=F, C2(RoleAdmin)=F(—), C3(AdminRoute)=F -> 401 on /auth/me
-        ({}, "/auth/me", 401),
-        # Rule 2: C1(ValidJWT)=F, C2(RoleAdmin)=F(—), C3(AdminRoute)=T -> 401 on /admin/anomalies
-        ({}, "/admin/anomalies", 401),
-        ({"Authorization": "Bearer forged.token"}, "/admin/anomalies", 401),
-        # Rule 3: C1(ValidJWT)=T, C2(RoleAdmin)=F, C3(AdminRoute)=F -> 200 on /auth/me
-        ({"Authorization": f"Bearer {stu_tok}"}, "/auth/me", 200),
-        # Rule 4: C1(ValidJWT)=T, C2(RoleAdmin)=F, C3(AdminRoute)=T -> 403 Forbidden
-        ({"Authorization": f"Bearer {stu_tok}"}, "/admin/anomalies", 403),
-        # Rule 5: C1(ValidJWT)=T, C2(RoleAdmin)=T, C3(AdminRoute)=F -> 200 on /auth/me
-        ({"Authorization": f"Bearer {adm_tok}"}, "/auth/me", 200),
-        # Rule 6: C1(ValidJWT)=T, C2(RoleAdmin)=T, C3(AdminRoute)=T -> 200 on /admin/anomalies
-        ({"Authorization": f"Bearer {adm_tok}"}, "/admin/anomalies", 200),
+    rules = [
+        # R1: C1=F, C2=F, C3=F -> 401
+        ("R1", {}, "/auth/me", 401),
+        # R2: C1=F, C2=F, C3=T -> 401
+        ("R2", {}, "/admin/anomalies", 401),
+        # R3: C1=F, C2=T, C3=F -> 401
+        ("R3", {"Authorization": f"Bearer {forged_admin}"}, "/auth/me", 401),
+        # R4: C1=F, C2=T, C3=T -> 401
+        ("R4", {"Authorization": f"Bearer {forged_admin}"}, "/admin/anomalies", 401),
+        # R5: C1=T, C2=F, C3=F -> 200
+        ("R5", {"Authorization": f"Bearer {stu_tok}"}, "/auth/me", 200),
+        # R6: C1=T, C2=F, C3=T -> 403
+        ("R6", {"Authorization": f"Bearer {stu_tok}"}, "/admin/anomalies", 403),
+        # R7: C1=T, C2=T, C3=F -> 200
+        ("R7", {"Authorization": f"Bearer {adm_tok}"}, "/auth/me", 200),
+        # R8: C1=T, C2=T, C3=T -> 200
+        ("R8", {"Authorization": f"Bearer {adm_tok}"}, "/admin/anomalies", 200),
     ]
-    for headers, url, exp_code in feasible_rules:
-        assert client.get(url, headers=headers).status_code == exp_code
+    for rule_id, headers, url, exp_code in rules:
+        assert client.get(url, headers=headers).status_code == exp_code, rule_id
 
 
 # ===========================================================================

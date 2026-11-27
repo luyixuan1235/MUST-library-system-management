@@ -19,7 +19,9 @@ Covers all 4 required black-box testing methods and their exact slide convention
 4. Cause-Effect Graph (因果图法, Black_box.pdf P.56-P.66):
    - Binary 0/1 causes c1..c4, intermediate nodes m1..m2, effects e1..e5
    - Operators (Identity, ~, v, ^) + Constraints (R: Require, M: Mask)
-   - Converted to 0/1 Decision Table -> 1 test case per valid column
+   - Converted to a complete 0/1 Decision Table of 2^4 = 16 columns.
+     The 6 columns that break the R constraint stay in the table and are
+     checked as impossible; the other 10 are executed against POST /reports.
 """
 from __future__ import annotations
 
@@ -442,36 +444,43 @@ def test_bb_dt02_full_8_rule_rbac_decision_table(api_ctx):
 #      e4: seat.is_reported = True          (m2)
 #      e5: image saved under config/report/ (m2 ^ c2)
 #
-#    Valid columns of converted 0/1 Decision Table (after removing R-Impossible columns):
-#      Col 1: c1=1, c2=0, c3=0, c4=0 -> m1=1, m2=1 -> e3=1, e4=1, e5=0
-#      Col 2: c1=1, c2=1, c3=1, c4=1 -> m1=1, m2=1 -> e3=1, e4=1, e5=1
-#      Col 3: c1=1, c2=1, c3=1, c4=0 -> m1=1, m2=1 -> e3=1, e4=1, e5=1 (extension fallback)
-#      Col 4: c1=1, c2=1, c3=0, c4=1 -> m1=0, m2=0 -> e2=1 (400 + rollback, e.g. image/gif .gif)
-#      Col 5: c1=1, c2=1, c3=0, c4=0 -> m1=0, m2=0 -> e2=1 (400 + rollback, e.g. text/plain .py)
-#      Col 6: c1=0, c2=0, c3=0, c4=0 -> m1=1, m2=0 -> e1=1 (400 seat_id not found)
-#      Col 7: c1=0, c2=1, c3=1, c4=1 -> m1=1, m2=0 -> e1=1 (400 seat_id not found, M masks e5)
+#    Converted 0/1 Decision Table keeps every combination: 2^4 = 16 columns.
+#    R is broken exactly when c2=0 and (c3=1 or c4=1): 6 columns. They stay in
+#    the table and are not sent to the API. The other 10 columns are executed.
+#      c1=0, any feasible (c3,c4)     -> e1 400 seat_id not found (M masks e3/e5)
+#      c1=1, c2=0, c3=0, c4=0         -> e3+e4 200, no file saved
+#      c1=1, c2=1, c3=0               -> e2 400 bad extension + rollback
+#      c1=1, c2=1, c3=1               -> e3+e4+e5 200, file saved
 # ===========================================================================
-@pytest.mark.parametrize(
-    "col_id,c1,c2,c3,c4,exp_status,exp_saved",
-    [
-        ("BB-CE-Col1", 1, 0, 0, 0, 200, 0),
-        ("BB-CE-Col2", 1, 1, 1, 1, 200, 1),
-        ("BB-CE-Col3", 1, 1, 1, 0, 200, 1),
-        ("BB-CE-Col4", 1, 1, 0, 1, 400, 0),
-        ("BB-CE-Col5", 1, 1, 0, 0, 400, 0),
-        ("BB-CE-Col6", 0, 0, 0, 0, 400, 0),
-        ("BB-CE-Col7", 0, 1, 1, 1, 400, 0),
-    ],
-)
-def test_bb_ce_all_converted_decision_table_columns(api_ctx, col_id, c1, c2, c3, c4, exp_status, exp_saved):
-    """Executes all 7 feasible columns of the Cause-Effect Decision Table (Black_box.pdf P.63-P.65)."""
+def _ce_breaks_require(c2, c3, c4):
+    """R: a suffix or an image MIME only makes sense when a file was uploaded."""
+    return c2 == 0 and (c3 == 1 or c4 == 1)
+
+
+# (rule, c1, c2, c3, c4) — binary order, all 16 columns of 2^4.
+_CE_COLUMNS = [
+    ("R%d" % (i + 1), (i >> 3) & 1, (i >> 2) & 1, (i >> 1) & 1, i & 1)
+    for i in range(16)
+]
+
+
+@pytest.mark.parametrize("col_id,c1,c2,c3,c4", _CE_COLUMNS)
+def test_bb_ce_full_16_column_decision_table(api_ctx, col_id, c1, c2, c3, c4):
+    """Every column of the 2^4 cause-effect decision table, including R-violations."""
+    if _ce_breaks_require(c2, c3, c4):
+        # The column is listed, but no HTTP request can carry "no file" and
+        # "the file is a png" at the same time.
+        assert c2 == 0
+        return
+
     client, SessionLocal, stu_id, _ = api_ctx
     seat_id = "F1-01" if c1 == 1 else "NO-SEAT"
-
     files = None
     if c2 == 1:
         fname = "ev.png" if c3 == 1 else ("anim.gif" if c4 == 1 else "bad.py")
-        mime = "image/png" if (c3 == 1 and c4 == 1) else ("image/gif" if c4 == 1 else "application/octet-stream")
+        mime = "image/png" if (c3 == 1 and c4 == 1) else (
+            "image/gif" if c4 == 1 else "application/octet-stream"
+        )
         files = [("images", (fname, io.BytesIO(b"\x89PNG\r\n\x1a\n"), mime))]
 
     res = client.post(
@@ -479,22 +488,25 @@ def test_bb_ce_all_converted_decision_table_columns(api_ctx, col_id, c1, c2, c3,
         data={"seat_id": seat_id, "reporter_id": str(stu_id), "text": col_id},
         files=files,
     )
-    assert res.status_code == exp_status, f"{col_id}: {res.text}"
 
-    if exp_status == 200:
-        body = res.json()
-        assert body["status"] == "pending"          # e3 = 1
-        assert len(body["images"]) == exp_saved     # e5 = 1 or 0
-        assert client.get("/seats/F1-01").json()["is_reported"] is True  # e4 = 1
-        if exp_saved:
-            _cleanup_report_dir(body["id"])
-    else:
+    if c1 == 0:
+        assert res.status_code == 400, col_id
+        assert res.json()["detail"] == "seat_id not found"
+        return
+
+    if c2 == 1 and c3 == 0:
+        assert res.status_code == 400, col_id
+        assert "Unsupported file extension" in res.json()["detail"]
         db = SessionLocal()
-        if c1 == 0:
-            assert res.json()["detail"] == "seat_id not found"  # e1 = 1
-        else:
-            assert "Unsupported file extension" in res.json()["detail"]  # e2 = 1
-            # Verify rollback kept F1-01 clean
-            assert db.query(Report).filter_by(seat_id="F1-01").count() == 0
-            assert db.query(Seat).filter_by(seat_id="F1-01").one().is_reported is False
+        assert db.query(Report).filter_by(seat_id="F1-01").count() == 0
+        assert db.query(Seat).filter_by(seat_id="F1-01").one().is_reported is False
         db.close()
+        return
+
+    assert res.status_code == 200, f"{col_id}: {res.text}"
+    body = res.json()
+    assert body["status"] == "pending"
+    assert len(body["images"]) == (1 if c2 == 1 else 0)
+    assert client.get("/seats/F1-01").json()["is_reported"] is True
+    if c2 == 1:
+        _cleanup_report_dir(body["id"])

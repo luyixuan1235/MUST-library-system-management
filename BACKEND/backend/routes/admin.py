@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -15,44 +16,71 @@ from ..auth import require_admin
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
 
+def _latest_report(db: Session, seat_id: str) -> Optional[Report]:
+	return (
+		db.query(Report)
+		.filter(Report.seat_id == seat_id)
+		.order_by(Report.created_at.desc(), Report.id.desc())
+		.first()
+	)
+
+
+def _to_anomaly(db: Session, seat: Seat) -> AnomalyOut:
+	last_report = _latest_report(db, seat.seat_id)
+	images: List[str] = []
+	if last_report and last_report.images:
+		images = [str(p) for p in last_report.images if p]
+	base_color = compute_seat_color(seat.is_empty, seat.has_power, seat.is_reported)
+	admin_color = compute_admin_color(base_color, seat.is_malicious, seat.is_empty, seat.has_power)
+	return AnomalyOut(
+		seat_id=seat.seat_id,
+		floor_id=seat.floor_id,
+		has_power=seat.has_power,
+		is_empty=seat.is_empty,
+		is_reported=seat.is_reported,
+		is_malicious=seat.is_malicious,
+		seat_color=base_color,
+		admin_color=admin_color,
+		last_report_id=last_report.id if last_report else None,
+		last_report_text=(last_report.text if last_report else None),
+		last_report_images=images,
+		last_report_created_at=(last_report.created_at if last_report else None),
+	)
+
+
 @router.get("/anomalies", response_model=List[AnomalyOut])
 def list_anomalies(
 	floor: Optional[str] = Query(default=None),
 	db: Session = Depends(get_db),
 ) -> List[AnomalyOut]:
-	q = db.query(Seat).filter((Seat.is_reported == True) | (Seat.is_malicious == True))
+	# A student report must stay visible even if the daily reset cleared is_reported.
+	pending_ids = [
+		row[0]
+		for row in db.query(Report.seat_id).filter(Report.status == "pending").distinct().all()
+	]
+	conditions = [Seat.is_reported.is_(True), Seat.is_malicious.is_(True)]
+	if pending_ids:
+		conditions.append(Seat.seat_id.in_(pending_ids))
+	q = db.query(Seat).filter(or_(*conditions))
 	if floor:
 		q = q.filter(Seat.floor_id == floor)
 	seats = q.all()
-	out: List[AnomalyOut] = []
-	for s in seats:
-		last_report = (
-			db.query(Report)
-			.filter(Report.seat_id == s.seat_id)
-			.order_by(Report.created_at.desc())
-			.first()
-		)
-		base_color = compute_seat_color(s.is_empty, s.has_power, s.is_reported)
-		admin_color = compute_admin_color(base_color, s.is_malicious, s.is_empty, s.has_power)
-		out.append(
-			AnomalyOut(
-				seat_id=s.seat_id,
-				floor_id=s.floor_id,
-				has_power=s.has_power,
-				is_empty=s.is_empty,
-				is_reported=s.is_reported,
-				is_malicious=s.is_malicious,
-				seat_color=base_color,
-				admin_color=admin_color,
-				last_report_id=last_report.id if last_report else None,
-			)
-		)
+	out = [_to_anomaly(db, s) for s in seats]
+	out.sort(key=lambda item: item.last_report_created_at or 0, reverse=True)
 	return out
 
 
 @router.get("/reports/{report_id}", response_model=ReportOut)
 def get_report(report_id: int, db: Session = Depends(get_db)) -> ReportOut:
 	r = db.query(Report).filter(Report.id == report_id).first()
+	if not r:
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="report not found")
+	return ReportOut.model_validate(r)
+
+
+@router.get("/seats/{seat_id}/latest-report", response_model=ReportOut)
+def latest_report(seat_id: str, db: Session = Depends(get_db)) -> ReportOut:
+	r = _latest_report(db, seat_id)
 	if not r:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="report not found")
 	return ReportOut.model_validate(r)
@@ -75,26 +103,7 @@ def confirm_toggle(report_id: int, db: Session = Depends(get_db)) -> AnomalyOut:
 	db.add(r)
 	db.commit()
 	db.refresh(seat)
-
-	base_color = compute_seat_color(seat.is_empty, seat.has_power, seat.is_reported)
-	admin_color = compute_admin_color(base_color, seat.is_malicious, seat.is_empty, seat.has_power)
-	last_report = (
-		db.query(Report)
-		.filter(Report.seat_id == seat.seat_id)
-		.order_by(Report.created_at.desc())
-		.first()
-	)
-	return AnomalyOut(
-		seat_id=seat.seat_id,
-		floor_id=seat.floor_id,
-		has_power=seat.has_power,
-		is_empty=seat.is_empty,
-		is_reported=seat.is_reported,
-		is_malicious=seat.is_malicious,
-		seat_color=base_color,
-		admin_color=admin_color,
-		last_report_id=last_report.id if last_report else None,
-	)
+	return _to_anomaly(db, seat)
 
 
 @router.delete("/anomalies/{seat_id}", response_model=AnomalyOut)
@@ -110,26 +119,7 @@ def clear_anomaly(seat_id: str, db: Session = Depends(get_db)) -> AnomalyOut:
 	db.add(seat)
 	db.commit()
 	db.refresh(seat)
-
-	base_color = compute_seat_color(seat.is_empty, seat.has_power, seat.is_reported)
-	admin_color = compute_admin_color(base_color, seat.is_malicious, seat.is_empty, seat.has_power)
-	last_report = (
-		db.query(Report)
-		.filter(Report.seat_id == seat.seat_id)
-		.order_by(Report.created_at.desc())
-		.first()
-	)
-	return AnomalyOut(
-		seat_id=seat.seat_id,
-		floor_id=seat.floor_id,
-		has_power=seat.has_power,
-		is_empty=seat.is_empty,
-		is_reported=seat.is_reported,
-		is_malicious=seat.is_malicious,
-		seat_color=base_color,
-		admin_color=admin_color,
-		last_report_id=last_report.id if last_report else None,
-	)
+	return _to_anomaly(db, seat)
 
 
 @router.post("/seats/{seat_id}/lock", response_model=SeatOut)

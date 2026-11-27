@@ -42,6 +42,7 @@ class _AdminPageState extends State<AdminPage> {
   Set<String> _selectedSeats = {};
   bool _loading = false;
   Locale _currentLocale = const Locale('en');
+  Timer? _pollTimer;
   
   // F3和F4的伪数据（与FloorMapPage保持一致）
   List<Seat> _mockF3Seats = [];
@@ -52,6 +53,9 @@ class _AdminPageState extends State<AdminPage> {
     super.initState();
     _initializeMockData();
     _loadAnomalies();
+    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (mounted) _loadAnomalies(silent: true);
+    });
   }
   
   // 初始化F3和F4的伪数据（与FloorMapPage保持一致）
@@ -80,51 +84,6 @@ class _AdminPageState extends State<AdminPage> {
     ];
   }
   
-  // 将伪数据中的suspicious座位转换为AnomalyResponse
-  List<AnomalyResponse> _getMockAnomalies() {
-    final mockAnomalies = <AnomalyResponse>[];
-    
-    // 检查F3的伪数据
-    for (var seat in _mockF3Seats) {
-      if (seat.status == 'suspicious') {
-        // 根据座位ID判断是否有电源（与FloorMapPage的硬编码逻辑保持一致）
-        final hasPower = _getSeatHasPower(seat.id);
-        mockAnomalies.add(AnomalyResponse(
-          seatId: seat.id,
-          floorId: 'F3',
-          hasPower: hasPower,
-          isEmpty: false, // suspicious状态表示被占用，所以不是空的
-          isReported: false,
-          isMalicious: true,
-          seatColor: hasPower ? '#00A1FF' : '#60D937', // 如果有电源是蓝色，否则是绿色
-          adminColor: '#FEAE03', // 黄色
-          lastReportId: null, // 伪数据没有报告ID
-        ));
-      }
-    }
-    
-    // 检查F4的伪数据
-    for (var seat in _mockF4Seats) {
-      if (seat.status == 'suspicious') {
-        // 根据座位ID判断是否有电源
-        final hasPower = _getSeatHasPower(seat.id);
-        mockAnomalies.add(AnomalyResponse(
-          seatId: seat.id,
-          floorId: 'F4',
-          hasPower: hasPower,
-          isEmpty: false, // suspicious状态表示被占用，所以不是空的
-          isReported: false,
-          isMalicious: true,
-          seatColor: hasPower ? '#00A1FF' : '#60D937', // 如果有电源是蓝色，否则是绿色
-          adminColor: '#FEAE03', // 黄色
-          lastReportId: null, // 伪数据没有报告ID
-        ));
-      }
-    }
-    
-    return mockAnomalies;
-  }
-  
   // 根据座位ID判断是否有电源（与FloorMapPage的逻辑保持一致）
   bool _getSeatHasPower(String seatId) {
     // F3和F4的电源配置（根据实际需求调整）
@@ -141,37 +100,38 @@ class _AdminPageState extends State<AdminPage> {
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadAnomalies() async {
-    // 如果正在加载，忽略重复请求
+  Future<void> _loadAnomalies({bool silent = false}) async {
     if (_loading) {
       return;
     }
     
     String t(String key) => AppTranslations.get(key, _currentLocale.languageCode);
-    setState(() => _loading = true);
+    if (!silent) {
+      setState(() => _loading = true);
+    }
     try {
-      // 设置超时，防止请求卡住
       final anomalies = await _apiService.getAnomalies()
           .timeout(const Duration(seconds: 15), onTimeout: () {
         throw TimeoutException(AppTranslations.get('load_anomalies_timeout', _currentLocale.languageCode), const Duration(seconds: 15));
       });
       
-      // 获取伪数据的异常
-      final mockAnomalies = _getMockAnomalies();
-      // 合并后端异常和伪数据异常
-      final allAnomalies = [...anomalies, ...mockAnomalies];
-      // 按楼层排序（F1, F2, F3, F4）
-      allAnomalies.sort((a, b) => a.floorId.compareTo(b.floorId));
-      
       if (mounted) {
         setState(() {
-          _anomalies = allAnomalies;
-          _filteredAnomalies = allAnomalies;
-          _selectedSeats = allAnomalies
+          _anomalies = anomalies;
+          final query = _searchController.text.trim().toLowerCase();
+          _filteredAnomalies = query.isEmpty
+              ? anomalies
+              : anomalies.where((anomaly) {
+                  return anomaly.seatId.toLowerCase().contains(query) ||
+                      anomaly.floorId.toLowerCase().contains(query) ||
+                      (anomaly.lastReportText ?? '').toLowerCase().contains(query);
+                }).toList();
+          _selectedSeats = anomalies
               .where((a) => a.isMalicious)
               .map((a) => a.seatId)
               .toSet()
@@ -179,22 +139,7 @@ class _AdminPageState extends State<AdminPage> {
         });
       }
     } catch (e) {
-      // 即使后端失败，也显示伪数据异常
-      final mockAnomalies = _getMockAnomalies();
-      mockAnomalies.sort((a, b) => a.floorId.compareTo(b.floorId));
-      
-      if (mounted) {
-        setState(() {
-          _anomalies = mockAnomalies;
-          _filteredAnomalies = mockAnomalies;
-          _selectedSeats = mockAnomalies
-              .where((a) => a.isMalicious)
-              .map((a) => a.seatId)
-              .toSet()
-              .cast<String>();
-        });
-        
-        // 显示错误信息
+      if (mounted && !silent) {
         String errorMsg = t('load_anomalies_failed');
         if (e is TimeoutException) {
           errorMsg = t('load_timeout_retry');
@@ -208,7 +153,7 @@ class _AdminPageState extends State<AdminPage> {
         );
       }
     } finally {
-      if (mounted) {
+      if (!silent && mounted) {
         setState(() => _loading = false);
       }
     }
@@ -538,34 +483,62 @@ class _AdminPageState extends State<AdminPage> {
               ],
               if (report.images.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                Text(t('report_images'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text(t('latest_photo'), style: const TextStyle(fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
-                SizedBox(
-                  height: 200,
-                  child: ListView.builder(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: report.images.length,
-                    itemBuilder: (context, index) {
-                      final imagePath = report.images[index];
-                      final imageUrl = '${ApiConfig.baseUrl}/$imagePath';
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8.0),
-                        child: Image.network(
-                          imageUrl,
-                          width: 200,
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) {
-                            return Container(
-                              width: 200,
-                              color: Colors.grey[300],
-                              child: const Icon(Icons.broken_image),
-                            );
-                          },
-                        ),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.network(
+                    '${ApiConfig.baseUrl}/${report.images.last}',
+                    width: 280,
+                    height: 180,
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stackTrace) {
+                      return Container(
+                        width: 280,
+                        height: 180,
+                        color: Colors.grey[300],
+                        alignment: Alignment.center,
+                        child: const Icon(Icons.broken_image, size: 40),
                       );
                     },
                   ),
                 ),
+                if (report.images.length > 1) ...[
+                  const SizedBox(height: 12),
+                  Text(t('report_images'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 96,
+                    child: ListView.builder(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: report.images.length - 1,
+                      itemBuilder: (context, index) {
+                        final imagePath = report.images[index];
+                        final imageUrl = '${ApiConfig.baseUrl}/$imagePath';
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8.0),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.network(
+                              imageUrl,
+                              width: 96,
+                              height: 96,
+                              fit: BoxFit.cover,
+                              errorBuilder: (context, error, stackTrace) {
+                                return Container(
+                                  width: 96,
+                                  height: 96,
+                                  color: Colors.grey[300],
+                                  child: const Icon(Icons.broken_image),
+                                );
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ] else ...[
                 const SizedBox(height: 12),
                 Text(t('no_images'), style: TextStyle(color: Colors.grey[600])),
@@ -640,11 +613,14 @@ class _AdminPageState extends State<AdminPage> {
     String t(String key) => AppTranslations.get(key, _currentLocale.languageCode);
     final floorName = _getFloorName(anomaly.floorId);
     final seatNumber = anomaly.seatId.split('-').last;
-    if (anomaly.isReported) {
-      return 'Report: Seat $seatNumber, $floorName, ${t('seat_occupation')}';
-    } else {
-      return 'Seat $seatNumber, $floorName, ${t('suspected_seat_occupation')}';
+    final text = (anomaly.lastReportText ?? '').trim();
+    if (text.isNotEmpty) {
+      return '$floorName  $seatNumber  $text';
     }
+    if (anomaly.isReported) {
+      return '$floorName  $seatNumber  ${t('seat_occupation')}';
+    }
+    return '$floorName  $seatNumber  ${t('suspected_seat_occupation')}';
   }
 
   // 删除确认对话框
@@ -1072,24 +1048,47 @@ class _AdminPageState extends State<AdminPage> {
                                   // 主要信息
                                   title: Text(
                                     _getAnomalyDescription(anomaly),
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: isMobile ? 14 : 16
                                     ),
                                   ),
-                                  // 右侧上锁按钮
-                                  trailing: IconButton(
-                                    icon: Icon(
-                                      Icons.lock, 
-                                      size: isMobile ? 18 : 20
-                                    ),
-                                    color: Colors.grey.shade600,
-                                    onPressed: () => _lockSeat(anomaly),
-                                    tooltip: t('lock_seat'),
-                                    padding: EdgeInsets.all(isMobile ? 8 : 12),
-                                    constraints: BoxConstraints(
-                                      minWidth: isMobile ? 36 : 48,
-                                      minHeight: isMobile ? 36 : 48,
-                                    ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (anomaly.lastReportImages.isNotEmpty)
+                                        ClipRRect(
+                                          borderRadius: BorderRadius.circular(8),
+                                          child: Image.network(
+                                            '${ApiConfig.baseUrl}/${anomaly.lastReportImages.last}',
+                                            width: 52,
+                                            height: 52,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (context, error, stackTrace) {
+                                              return const SizedBox(
+                                                width: 52,
+                                                height: 52,
+                                                child: Icon(Icons.broken_image),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                      IconButton(
+                                        icon: Icon(
+                                          Icons.lock,
+                                          size: isMobile ? 18 : 20
+                                        ),
+                                        color: Colors.grey.shade600,
+                                        onPressed: () => _lockSeat(anomaly),
+                                        tooltip: t('lock_seat'),
+                                        padding: EdgeInsets.all(isMobile ? 8 : 12),
+                                        constraints: BoxConstraints(
+                                          minWidth: isMobile ? 36 : 48,
+                                          minHeight: isMobile ? 36 : 48,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                   // 点击列表项显示详情
                                   onTap: () => _showReportDetails(anomaly),

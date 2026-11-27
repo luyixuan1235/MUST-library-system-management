@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -43,7 +43,8 @@ class _FloorMapPageState extends State<FloorMapPage> {
   bool _isRefreshing = false;
   bool _isSilentRefreshing = false;
   
-  // F3和F4的伪数据状态
+  // F3和F4里已经被学生举报、需要保持黄/红的座位
+  final Set<String> _keptReportSeats = {};
   List<Seat> _mockF3Seats = [];
   List<Seat> _mockF4Seats = [];
 
@@ -183,6 +184,7 @@ class _FloorMapPageState extends State<FloorMapPage> {
       if (mounted) {
         setState(() {
           _apiSeats[floorId] = seats;
+          _paintReportedMockSeats(seats);
         });
       }
       
@@ -247,12 +249,16 @@ class _FloorMapPageState extends State<FloorMapPage> {
   void _updateMockData() {
     final random = DateTime.now().millisecondsSinceEpoch;
     
-    // 更新F3座位状态：F3始终保持全占用（灰色）
+    // 更新F3座位状态。已举报的座位保持黄色，不要被演示计时器刷回占用。
     _mockF3Seats = _mockF3Seats.map((seat) {
-      // F3楼层所有座位始终保持为 occupied（全占用）
+      if (_keptReportSeats.contains(seat.id) ||
+          seat.status == 'suspicious' ||
+          seat.status == 'malicious') {
+        return seat;
+      }
       return Seat(
         id: seat.id,
-        status: 'occupied', // F3强制全占用
+        status: 'occupied',
         top: seat.top,
         left: seat.left,
       );
@@ -260,6 +266,9 @@ class _FloorMapPageState extends State<FloorMapPage> {
     
     // 更新F4座位状态（但跳过已经被管理员处理过的座位）
     _mockF4Seats = _mockF4Seats.map((seat) {
+      if (_keptReportSeats.contains(seat.id)) {
+        return seat;
+      }
       // 如果座位已经被管理员确认或删除（不再是suspicious），保持当前状态
       if (seat.status != 'suspicious') {
         return seat; // 保持管理员操作后的状态
@@ -296,44 +305,41 @@ class _FloorMapPageState extends State<FloorMapPage> {
 
   // 更新伪数据中特定座位的状态（用于举报后更新状态）
   void _updateMockSeatStatus(String seatId, String newStatus) {
-    if (seatId.startsWith('F3')) {
-      // 更新F3的伪数据
-      final index = _mockF3Seats.indexWhere((s) => s.id == seatId);
-      if (index != -1) {
-        final currentSeat = _mockF3Seats[index];
-        setState(() {
-          // 如果新状态是suspicious，保存之前的状态
-          final previousStatus = (newStatus == 'suspicious' && currentSeat.status != 'suspicious') 
-              ? currentSeat.status 
-              : currentSeat.previousStatus;
-          _mockF3Seats[index] = Seat(
-            id: seatId,
-            status: newStatus,
-            top: currentSeat.top,
-            left: currentSeat.left,
-            previousStatus: previousStatus,
-          );
-        });
-      }
-    } else if (seatId.startsWith('F4')) {
-      // 更新F4的伪数据
-      final index = _mockF4Seats.indexWhere((s) => s.id == seatId);
-      if (index != -1) {
-        final currentSeat = _mockF4Seats[index];
-        setState(() {
-          // 如果新状态是suspicious，保存之前的状态
-          final previousStatus = (newStatus == 'suspicious' && currentSeat.status != 'suspicious') 
-              ? currentSeat.status 
-              : currentSeat.previousStatus;
-          _mockF4Seats[index] = Seat(
-            id: seatId,
-            status: newStatus,
-            top: currentSeat.top,
-            left: currentSeat.left,
-            previousStatus: previousStatus,
-          );
-        });
-      }
+    _keptReportSeats.add(seatId);
+    _setMockStatus(seatId, newStatus);
+    if (mounted) setState(() {});
+  }
+
+  void _setMockStatus(String seatId, String newStatus) {
+    final List<Seat>? list = seatId.startsWith('F3')
+        ? _mockF3Seats
+        : seatId.startsWith('F4')
+            ? _mockF4Seats
+            : null;
+    if (list == null) return;
+    final index = list.indexWhere((s) => s.id == seatId);
+    if (index == -1) return;
+    final currentSeat = list[index];
+    final previousStatus = (newStatus == 'suspicious' || newStatus == 'malicious') &&
+            currentSeat.status != 'suspicious' &&
+            currentSeat.status != 'malicious'
+        ? currentSeat.status
+        : currentSeat.previousStatus;
+    list[index] = Seat(
+      id: seatId,
+      status: newStatus,
+      top: currentSeat.top,
+      left: currentSeat.left,
+      previousStatus: previousStatus,
+    );
+  }
+
+  void _paintReportedMockSeats(Iterable<SeatResponse> seats) {
+    for (final apiSeat in seats) {
+      if (!apiSeat.isReported && !apiSeat.isMalicious) continue;
+      if (!apiSeat.seatId.startsWith('F3') && !apiSeat.seatId.startsWith('F4')) continue;
+      _keptReportSeats.add(apiSeat.seatId);
+      _setMockStatus(apiSeat.seatId, apiSeat.isMalicious ? 'malicious' : 'suspicious');
     }
   }
 
@@ -440,6 +446,9 @@ class _FloorMapPageState extends State<FloorMapPage> {
           _apiSeats = seatsMap;
           _useApiData = true;
           _loading = false;
+          for (final seats in seatsMap.values) {
+            _paintReportedMockSeats(seats);
+          }
         });
       }
     } catch (e) {
@@ -991,12 +1000,47 @@ class _FloorMapPageState extends State<FloorMapPage> {
     );
   }
 
-  // 显示座位详情对话框
-  // 注意：所有用户（包括管理员）都可以举报座位
-  void _showSeatDetailDialog(Seat seat) {
-    // 使用getDisplayStatus获取显示状态（非管理员看到previousStatus）
+  Widget _reportPhoto(String path, {double width = 280, double height = 180}) {
+    final imageUrl = '${ApiConfig.baseUrl}/$path';
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Image.network(
+        imageUrl,
+        width: width,
+        height: height,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) {
+          return Container(
+            width: width,
+            height: height,
+            color: Colors.grey[300],
+            alignment: Alignment.center,
+            child: const Icon(Icons.broken_image, size: 40),
+          );
+        },
+      ),
+    );
+  }
+
+  // 显示座位详情。管理员点开座位时直接带上举报文字和最新照片。
+  Future<void> _showSeatDetailDialog(Seat seat) async {
+    ReportResponse? report;
+    if (_isAdmin) {
+      try {
+        report = await _apiService.getLatestReport(seat.id);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('${t('loading_images_failed')}: $e')),
+          );
+        }
+      }
+    }
+    if (!mounted) return;
+
     final displayStatus = seat.getDisplayStatus(_isAdmin);
     final statusKey = 'status_$displayStatus';
+    final latestImage = (report != null && report.images.isNotEmpty) ? report.images.last : null;
 
     showDialog(
       context: context,
@@ -1008,163 +1052,76 @@ class _FloorMapPageState extends State<FloorMapPage> {
         content: ConstrainedBox(
           constraints: BoxConstraints(
             maxWidth: MediaQuery.of(context).size.width - 40,
+            maxHeight: MediaQuery.of(context).size.height * 0.75,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(t('seat_info'), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.black54),
-                    onPressed: () => Navigator.pop(context),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                  ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(t('seat_info'), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Colors.black54),
+                      onPressed: () => Navigator.pop(context),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 15),
+                _buildInfoRow("ID:", seat.id),
+                _buildInfoRow("${t('floor')}:", _buildFloorData()[_selectedFloorIndex].label),
+                _buildInfoRow("${t('status')}:", t(statusKey), color: seat.getDisplayColor(_isAdmin)),
+                if (_isAdmin) ...[
+                  const SizedBox(height: 16),
+                  Text(t('report_details'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  if (report == null)
+                    Text(t('no_report_for_seat'), style: TextStyle(color: Colors.grey[800]))
+                  else ...[
+                    if ((report.text ?? '').trim().isNotEmpty) ...[
+                      Text(t('report_text'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 4),
+                      Text(report.text!.trim(), style: const TextStyle(fontSize: 14)),
+                      const SizedBox(height: 10),
+                    ],
+                    Text(t('latest_photo'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    if (latestImage != null)
+                      _reportPhoto(latestImage)
+                    else
+                      Text(t('no_images'), style: TextStyle(color: Colors.grey[800])),
+                  ],
                 ],
-              ),
-              const SizedBox(height: 15),
-              _buildInfoRow("ID:", seat.id),
-              _buildInfoRow("${t('floor')}:", _buildFloorData()[_selectedFloorIndex].label),
-              _buildInfoRow("${t('status')}:", t(statusKey), color: seat.getDisplayColor(_isAdmin)),
-              const SizedBox(height: 25),
-              if (_isAdmin)
+                const SizedBox(height: 25),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.confirmButton,
-                      foregroundColor: Colors.black87,
+                      backgroundColor: AppColors.reportButton,
+                      foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       padding: const EdgeInsets.symmetric(vertical: 12),
                     ),
-                    icon: const Icon(Icons.photo_library),
-                    label: Text(t('view_latest_report_images')),
-                    onPressed: () async {
+                    icon: const Icon(Icons.report_problem_outlined),
+                    label: Text(t('report_issue'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
+                    onPressed: () {
                       Navigator.pop(context);
-                      await _showLatestReportImages(seat.id);
+                      _showReportDialog(seat);
                     },
                   ),
                 ),
-              if (_isAdmin) const SizedBox(height: 12),
-              // 举报按钮：所有用户（包括管理员）都可以使用
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.reportButton,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                  icon: const Icon(Icons.report_problem_outlined),
-                  label: Text(t('report_issue'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
-                  onPressed: () {
-                    Navigator.pop(context);
-                    _showReportDialog(seat);
-                  },
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
-  }
-
-  Future<void> _showLatestReportImages(String seatId) async {
-    try {
-      final anomalies = await _apiService.getAnomalies();
-      final anomaly = anomalies.firstWhere(
-        (a) => a.seatId == seatId,
-        orElse: () => AnomalyResponse(
-          seatId: seatId,
-          floorId: '',
-          hasPower: false,
-          isEmpty: false,
-          isReported: false,
-          isMalicious: false,
-          seatColor: '',
-          adminColor: '',
-          lastReportId: null,
-        ),
-      );
-      if (anomaly.lastReportId == null) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(t('no_report_images'))),
-          );
-        }
-        return;
-      }
-
-      final report = await _apiService.getReport(anomaly.lastReportId!);
-      if (report.images.isEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(t('no_report_images'))),
-          );
-        }
-        return;
-      }
-
-      if (!mounted) return;
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: AppColors.dialogBackground,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Text(t('latest_report_images')),
-          content: SizedBox(
-            width: 320,
-            height: 260,
-            child: ListView.builder(
-              scrollDirection: Axis.horizontal,
-              itemCount: report.images.length,
-              itemBuilder: (context, index) {
-                final imageUrl = '${ApiConfig.baseUrl}/${report.images[index]}';
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8.0),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: Image.network(
-                      imageUrl,
-                      width: 300,
-                      height: 240,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) {
-                        return Container(
-                          width: 300,
-                          height: 240,
-                          color: Colors.grey[300],
-                          child: const Icon(Icons.broken_image, size: 48),
-                        );
-                      },
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(t('confirm')),
-            ),
-          ],
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${t('loading_images_failed')}: $e')),
-        );
-      }
-    }
   }
 
   void _showReportDialog(Seat seat) {
@@ -1498,21 +1455,15 @@ class _FloorMapPageState extends State<FloorMapPage> {
                                 throw Exception('User ID not found');
                               }
                               debugPrint('DEBUG: User ID: $userId');
-                              
-                              // F3/F4 演示模式
-                              if (seat.id.startsWith('F3') || seat.id.startsWith('F4')) {
-                                debugPrint('DEBUG: Demo mode (F3/F4)');
-                                await Future.delayed(const Duration(seconds: 2));
-                              } else {
-                                debugPrint('DEBUG: Calling submitReport API...');
-                                await _apiService.submitReport(
-                                  seatId: seat.id,
-                                  reporterId: userId,
-                                  text: controller.text.trim().isEmpty ? null : controller.text.trim(),
-                                  images: selectedImages.isEmpty ? null : selectedImages,
-                                );
-                                debugPrint('DEBUG: submitReport API call completed');
-                              }
+
+                              debugPrint('DEBUG: Calling submitReport API...');
+                              await _apiService.submitReport(
+                                seatId: seat.id,
+                                reporterId: userId,
+                                text: controller.text.trim().isEmpty ? null : controller.text.trim(),
+                                images: selectedImages.isEmpty ? null : selectedImages,
+                              );
+                              debugPrint('DEBUG: submitReport API call completed');
                               
                               // 3. 关闭 Loading
                               if (rootNavigator.canPop()) {

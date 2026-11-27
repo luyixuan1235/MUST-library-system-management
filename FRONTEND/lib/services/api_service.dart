@@ -94,6 +94,17 @@ class ApiService {
     return ReportResponse.fromJson(response.data);
   }
 
+  // 某个座位最新的一条举报（没有则返回 null）
+  Future<ReportResponse?> getLatestReport(String seatId) async {
+    try {
+      final response = await _dio.get('/admin/seats/$seatId/latest-report');
+      return ReportResponse.fromJson(response.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
   // 锁定座位（管理员）
   Future<SeatResponse> lockSeat(String seatId, {int minutes = 5}) async {
     final response = await _dio.post('/admin/seats/$seatId/lock', queryParameters: {'minutes': minutes});
@@ -262,6 +273,9 @@ class AnomalyResponse {
   final String seatColor;
   final String adminColor;
   final int? lastReportId;
+  final String? lastReportText;
+  final List<String> lastReportImages;
+  final int? lastReportCreatedAt;
 
   AnomalyResponse({
     required this.seatId,
@@ -273,6 +287,9 @@ class AnomalyResponse {
     required this.seatColor,
     required this.adminColor,
     this.lastReportId,
+    this.lastReportText,
+    this.lastReportImages = const [],
+    this.lastReportCreatedAt,
   });
 
   factory AnomalyResponse.fromJson(Map<String, dynamic> json) {
@@ -286,6 +303,12 @@ class AnomalyResponse {
       seatColor: json['seat_color'] as String,
       adminColor: json['admin_color'] as String,
       lastReportId: json['last_report_id'] as int?,
+      lastReportText: json['last_report_text'] as String?,
+      lastReportImages: (json['last_report_images'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      lastReportCreatedAt: json['last_report_created_at'] as int?,
     );
   }
 }

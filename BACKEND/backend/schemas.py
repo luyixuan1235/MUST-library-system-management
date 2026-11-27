@@ -67,6 +67,9 @@ class AnomalyOut(BaseModel):
 	seat_color: str
 	admin_color: str
 	last_report_id: Optional[int] = None
+	last_report_text: Optional[str] = None
+	last_report_images: List[str] = []
+	last_report_created_at: Optional[int] = None
 
 
 class SeatStatsOut(BaseModel):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -118,7 +119,20 @@ def create_report(
 
 	seat = db.query(Seat).filter(Seat.seat_id == seat_id).first()
 	if not seat:
-		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="seat_id not found")
+		# F3/F4 are drawn on the client and are not created by floor detection.
+		# A report for those seats still has to be stored, otherwise the admin list stays empty.
+		if re.fullmatch(r"F[34]-\d+", seat_id or ""):
+			floor_id = seat_id.split("-", 1)[0]
+			seat = Seat(
+				seat_id=seat_id,
+				floor_id=floor_id,
+				has_power=False,
+				is_empty=True,
+			)
+			db.add(seat)
+			db.flush()
+		else:
+			raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="seat_id not found")
 
 	now = int(time.time())
 	report = Report(
